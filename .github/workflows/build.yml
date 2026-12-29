@@ -1,0 +1,93 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --locked
+      - run: sh scripts/bundle-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/Chip_Spec-macos.zip
+
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, target: x86_64-pc-windows-msvc }
+          - { arch: arm64, target: aarch64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }}
+      - if: matrix.arch == 'x64'
+        run: cargo test --locked
+      - name: Build
+        shell: bash
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$(cygpath -w "$HOME")=build -C target-feature=+crt-static"
+          cargo build --release --locked --target ${{ matrix.target }}
+          mkdir dist
+          cp target/${{ matrix.target }}/release/Chip_Spec.exe dist/Chip_Spec-windows-${{ matrix.arch }}.exe
+      - name: Collectors run on a real Windows machine
+        if: matrix.arch == 'x64'
+        shell: bash
+        run: |
+          ./dist/Chip_Spec-windows-x64.exe --json > out.json
+          python -c "import json; d=json.load(open('out.json', encoding='utf-8')); titles=[s['title'] for s in d['overview']]; print(titles); assert any(t.startswith('Graphics') for t in titles) and d['sensors'] and d['hardware']"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist/*.exe
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [mac, windows, audit]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cargo install rsign2 --locked
+      - name: Sign and publish
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version=${GITHUB_REF_NAME#v}
+          grep -qx "version = \"$version\"" Cargo.toml || { echo "tag does not match Cargo.toml"; exit 1; }
+          key=$(mktemp)
+          printf '%s\n' "$UPDATE_KEY" > "$key"
+          for file in dist/*; do
+            name=$(basename "$file")
+            rsign sign -W -s "$key" -x "$file.minisig" -t "$name v$version" "$file"
+            rsign verify -p assets/update.pub -x "$file.minisig" "$file"
+          done
+          rm -f "$key"
+          awk -v v="## $version" '$0 == v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no notes for $version"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Chip_Spec $version" --notes-file notes.md
