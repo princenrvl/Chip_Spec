@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Smaller app: a separate Mac download for Apple silicon and Intel, about 2 MB each.
+- Size-optimised build with a single font. Emoji in device names now show as boxes.
+
 ## 0.1.0
 
 First release.

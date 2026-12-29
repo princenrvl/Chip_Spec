@@ -80,6 +80,17 @@ pub fn run(demo: bool, start_on_sensors: bool) -> eframe::Result {
     )
 }
 
+/// One text font instead of egui's four keeps the program small (no emoji glyphs).
+fn set_font(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::empty();
+    let font = egui::FontData::from_static(include_bytes!("../assets/Ubuntu-Light.ttf"));
+    fonts.font_data.insert("ubuntu".into(), Arc::new(font));
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts.families.insert(family, vec!["ubuntu".into()]);
+    }
+    ctx.set_fonts(fonts);
+}
+
 /// Runs `work` off the UI thread and wakes the window with its result.
 fn spawn(ctx: &egui::Context, tx: &Sender<Msg>, work: impl FnOnce() -> Msg + Send + 'static) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
@@ -134,6 +145,7 @@ fn downloads_dir() -> Option<PathBuf> {
 
 impl App {
     fn new(cc: &eframe::CreationContext, demo: bool, start_on_sensors: bool) -> Self {
+        set_font(&cc.egui_ctx);
         cc.egui_ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(10.0, 8.0);
             style.spacing.button_padding = egui::vec2(12.0, 5.0);

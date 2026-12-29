@@ -56,7 +56,7 @@ Screenshots use made-up demo data.
 
 Download from [the latest release](https://github.com/princenrvl/Chip_Spec/releases/latest).
 
-**Mac:** unzip `Chip_Spec-macos.zip` and move `Chip_Spec.app` to Applications. The app is not notarised by Apple, so the first launch is blocked. Open **System Settings, Privacy & Security** and choose **Open Anyway**.
+**Mac:** download `Chip_Spec-macos-arm64.zip` (Apple silicon) or `Chip_Spec-macos-x64.zip` (Intel). `Chip_Spec-macos.zip` runs on both and is larger. Unzip it and move `Chip_Spec.app` to Applications. The app is not notarised by Apple, so the first launch is blocked. Open **System Settings, Privacy & Security** and choose **Open Anyway**.
 
 **Windows:** download `Chip_Spec-windows-x64.exe` (or `arm64`) and run it. It is not code signed, so SmartScreen may warn: choose **More info, Run anyway**. Keep it in a folder you can write to, so it can update itself. It needs OpenGL 2.0 or newer.
 
@@ -84,4 +84,4 @@ sh scripts/bundle-mac.sh       # Mac app bundle
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The bundled Ubuntu Light font is under the [Ubuntu Font Licence](assets/Ubuntu-Light-LICENSE.txt).

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/Chip_Spec.app (Apple silicon + Intel) and the zip the updater downloads.
+# Builds the Mac zips: one per chip, plus one with both (dist/Chip_Spec.app).
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -11,13 +11,13 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     cargo build --release --locked --target "$target"
 done
 
-APP=dist/Chip_Spec.app
-rm -rf dist
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-lipo -create -output "$APP/Contents/MacOS/Chip_Spec" \
-    target/aarch64-apple-darwin/release/Chip_Spec target/x86_64-apple-darwin/release/Chip_Spec
-cp assets/icon.icns "$APP/Contents/Resources/"
-cat > "$APP/Contents/Info.plist" <<PLIST
+# bundle <folder> <zip name> <binary>
+bundle() {
+    APP="$1/Chip_Spec.app"
+    mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+    cp "$3" "$APP/Contents/MacOS/Chip_Spec"
+    cp assets/icon.icns "$APP/Contents/Resources/"
+    cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -34,5 +34,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHumanReadableCopyright</key><string>An NRVL Product. Created by NRVL in NRVL Labs.</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP"
-ditto -c -k --keepParent "$APP" dist/Chip_Spec-macos.zip
+    codesign --force --sign - "$APP"
+    ditto -c -k --keepParent "$APP" "dist/$2"
+}
+
+rm -rf dist
+mkdir -p dist
+ARM=target/aarch64-apple-darwin/release/Chip_Spec
+INTEL=target/x86_64-apple-darwin/release/Chip_Spec
+lipo -create -output dist/universal "$ARM" "$INTEL"
+bundle dist Chip_Spec-macos.zip dist/universal
+bundle dist/arm64 Chip_Spec-macos-arm64.zip "$ARM"
+bundle dist/x64 Chip_Spec-macos-x64.zip "$INTEL"
+rm dist/universal

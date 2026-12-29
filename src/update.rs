@@ -12,8 +12,11 @@ const DOWNLOAD_PREFIX: &str = "https://github.com/princenrvl/Chip_Spec/releases/
 /// Second line of `assets/update.pub`.
 const PUBLIC_KEY: &str = include_str!("../assets/update.pub");
 
-#[cfg(target_os = "macos")]
-const ASSET: &str = "Chip_Spec-macos.zip";
+// One download per chip. `Chip_Spec-macos.zip` (both chips) stays published for 0.1.0 copies.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const ASSET: &str = "Chip_Spec-macos-arm64.zip";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const ASSET: &str = "Chip_Spec-macos-x64.zip";
 #[cfg(all(windows, target_arch = "x86_64"))]
 const ASSET: &str = "Chip_Spec-windows-x64.exe";
 #[cfg(all(windows, target_arch = "aarch64"))]
