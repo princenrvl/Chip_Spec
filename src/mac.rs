@@ -173,7 +173,158 @@ pub fn hardware() -> Vec<Section> {
             walk(kind, &name, item, stable, &mut out);
         }
     }
+    out.extend(wifi());
     out
+}
+
+/// The current connection, read straight from CoreWLAN: the system report takes seconds because it scans.
+fn wifi() -> Option<Section> {
+    use objc2_core_wlan::{CWChannelBand, CWPHYMode, CWWiFiClient};
+    // SAFETY: plain getters on the shared client; each returns zero or nil when there is no connection.
+    unsafe {
+        let interface = CWWiFiClient::sharedWiFiClient().interface()?;
+        let signal = interface.rssiValue();
+        if signal == 0 {
+            return None;
+        }
+        let mut s = Section::new("Wi-Fi connection");
+        let phy = match interface.activePHYMode() {
+            CWPHYMode::Mode11a => "802.11a",
+            CWPHYMode::Mode11b => "802.11b",
+            CWPHYMode::Mode11g => "802.11g",
+            CWPHYMode::Mode11n => "802.11n",
+            CWPHYMode::Mode11ac => "802.11ac",
+            CWPHYMode::Mode11ax => "802.11ax",
+            // Wi-Fi 7, newer than the binding.
+            CWPHYMode(7) => "802.11be",
+            _ => "",
+        };
+        s.row("Generation", crate::data::wifi_generation(phy));
+        s.row("Standard", phy);
+        s.row(
+            "Signal / noise",
+            format!("{signal} dBm / {} dBm", interface.noiseMeasurement()),
+        );
+        if let Some(channel) = interface.wlanChannel() {
+            let band = match channel.channelBand() {
+                CWChannelBand::Band2GHz => " (2.4 GHz)",
+                CWChannelBand::Band5GHz => " (5 GHz)",
+                CWChannelBand::Band6GHz => " (6 GHz)",
+                _ => "",
+            };
+            s.row("Channel", format!("{}{band}", channel.channelNumber()));
+        }
+        let rate = interface.transmitRate();
+        if rate > 0.0 {
+            s.row("Link speed", format!("{rate:.0} Mbit/s"));
+        }
+        Some(s)
+    }
+}
+
+/// Reads one on/off protection. `None` when the tool's answer is not understood.
+fn switch(cmd: &str, args: &[&str], on: &str, off: &str) -> Option<bool> {
+    let answer = output(cmd, args);
+    if answer.contains(on) {
+        Some(true)
+    } else {
+        answer.contains(off).then_some(false)
+    }
+}
+
+fn security(facts: &mut Facts) -> Section {
+    let checks = [
+        (
+            "Disk encryption (FileVault)",
+            switch("/usr/bin/fdesetup", &["status"], "FileVault is On", "FileVault is Off"),
+        ),
+        (
+            "Firewall",
+            switch(
+                "/usr/libexec/ApplicationFirewall/socketfilterfw",
+                &["--getglobalstate"],
+                "enabled",
+                "disabled",
+            ),
+        ),
+        (
+            "System Integrity Protection",
+            switch("/usr/bin/csrutil", &["status"], "status: enabled", "status: disabled"),
+        ),
+        (
+            "App checking (Gatekeeper)",
+            switch(
+                "/usr/sbin/spctl",
+                &["--status"],
+                "assessments enabled",
+                "assessments disabled",
+            ),
+        ),
+    ];
+    let mut s = Section::new("Security");
+    for (name, state) in checks {
+        if state == Some(false) {
+            facts.security_off.push(name.to_string());
+        }
+        s.row(
+            name,
+            match state {
+                Some(true) => "On",
+                Some(false) => "Off",
+                None => "Could not read",
+            },
+        );
+    }
+    s
+}
+
+/// `ioreg` prints negative currents as their unsigned 64-bit pattern.
+fn ioreg_number(dump: &str, key: &str) -> Option<i64> {
+    let rest = dump.split(&format!("\"{key}\" = ")).nth(1)?;
+    let word = rest.split_whitespace().next()?;
+    word.parse::<i64>()
+        .ok()
+        .or_else(|| word.parse::<u64>().ok().map(|n| n as i64))
+}
+
+fn charger(facts: &mut Facts, power: &Value) -> Option<Section> {
+    let dump = output("/usr/sbin/ioreg", &["-r", "-c", "AppleSmartBattery", "-w0"]);
+    let milliamps = ioreg_number(&dump, "Amperage")?;
+    let plugged_in = dump.contains("\"ExternalConnected\" = Yes");
+    facts.draining_on_power = crate::data::draining(plugged_in, milliamps);
+    let mut s = Section::new("Charger");
+    s.row("Plugged in", if plugged_in { "Yes" } else { "No" });
+    for item in power.as_array().into_iter().flatten() {
+        let watts = text(&item["sppower_ac_charger_watts"]);
+        if plugged_in && !watts.is_empty() {
+            s.row("Charger power", format!("{watts} W"));
+        }
+    }
+    let verdict = match (plugged_in, milliamps) {
+        _ if facts.draining_on_power => "Battery draining: weak charger, or a charge limit",
+        (false, _) => "Running on battery",
+        (true, m) if m > 100 => "Charging the battery",
+        _ => "Keeping up (battery held steady)",
+    };
+    s.row("Right now", verdict);
+    Some(s)
+}
+
+fn upgrade_advice() -> Section {
+    let mut s = Section::new("Upgrade advice");
+    if cfg!(target_arch = "aarch64") {
+        s.row("Memory", "Built into the chip package. It cannot be upgraded.");
+    } else {
+        s.row(
+            "Memory",
+            "Depends on the model. Check Apple's specifications for yours.",
+        );
+    }
+    s.row(
+        "Internal storage",
+        "Not user-upgradeable on most Macs. External drives work.",
+    );
+    s
 }
 
 fn ane_property(dump: &str, key: &str) -> Option<String> {
@@ -237,7 +388,8 @@ pub fn overview(facts: &mut Facts) -> Vec<Section> {
 /// Battery and drive health.
 pub fn health(facts: &mut Facts) -> Vec<Section> {
     let data = profile(&["SPPowerDataType", "SPNVMeDataType", "SPSerialATADataType"]);
-    let mut out = Vec::new();
+    let mut out = vec![security(facts)];
+    out.extend(charger(facts, &data["SPPowerDataType"]));
 
     for item in data["SPPowerDataType"].as_array().into_iter().flatten() {
         let info = &item["sppower_battery_health_info"];
@@ -254,6 +406,7 @@ pub fn health(facts: &mut Facts) -> Vec<Section> {
             out.push(s);
         }
     }
+    out.push(upgrade_advice());
 
     for key in ["SPNVMeDataType", "SPSerialATADataType"] {
         for bus in data[key].as_array().into_iter().flatten() {
@@ -424,6 +577,14 @@ mod tests {
         assert_eq!(decode(b"flt ", &b), Some(1200.0));
         b[..2].copy_from_slice(&(4800u16).to_be_bytes());
         assert_eq!(decode(b"fpe2", &b), Some(1200.0));
+    }
+
+    #[test]
+    fn reads_signed_current() {
+        let dump = r#"  "Amperage" = 18446744073709550716
+  "ExternalConnected" = Yes"#;
+        assert_eq!(ioreg_number(dump, "Amperage"), Some(-900));
+        assert_eq!(ioreg_number(r#""Amperage" = 250"#, "Amperage"), Some(250));
     }
 
     #[test]

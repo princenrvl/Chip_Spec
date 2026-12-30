@@ -31,6 +31,7 @@ bundle() {
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Chip_Spec shows a level meter so you can check the microphone works. Nothing is recorded.</string>
   <key>NSHumanReadableCopyright</key><string>An NRVL Product. Created by NRVL in NRVL Labs.</string>
 </dict></plist>
 PLIST

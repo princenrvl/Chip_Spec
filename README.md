@@ -35,13 +35,16 @@
 | Tab | What is in it |
 |-----|---------------|
 | Overview | Model, operating system, CPU, GPU, NPU, memory, storage, displays |
-| Hardware | Every device the system reports, with search |
+| Hardware | Every device the system reports, and the current Wi-Fi link, with search |
 | Sensors | Temperatures, fans, CPU load, memory and network, with live graphs |
-| Health | Plain verdicts, battery and drive health, local AI readiness, change detection |
+| Health | Plain verdicts, security status, battery, charger and drive health, upgrade advice, local AI readiness, change detection |
+| Test | Screen, keyboard, mouse, speaker and microphone checks |
 | About | Version and update check |
 
 Things you may not find elsewhere:
 
+- **Used computer check:** try the screen, keyboard, pointer, speakers and microphone before you buy, and keep the results in the report. Nothing is recorded.
+- **Charger warning:** says when the battery drains although the computer is plugged in, which means a weak charger or a charge limit.
 - **Local AI readiness:** a rough guide to the largest language model your memory or GPU can hold.
 - **What changed:** save a snapshot, compare later, and spot swapped or missing parts.
 - **Safe to share:** reports hide serial numbers, addresses and device owner names by default.
@@ -70,6 +73,8 @@ Checking for and downloading updates are the only network requests the app makes
 
 - **Windows temperatures and fans:** Windows has no general way to read CPU temperature or fan speed without a kernel driver, and Chip_Spec installs none. You see the thermal zones Windows exposes and NVIDIA GPU readings.
 - **Fanless Macs** have no fan readings.
+- **Windows Wi-Fi details** can need Location access switched on in Settings.
+- **Upgrade advice on Windows** repeats what the firmware reports, which can be wrong on laptops with soldered memory.
 - A value that cannot be read is left out, never guessed.
 - The Windows build is checked automatically on GitHub's servers. It has not yet been tested by hand on a real PC.
 

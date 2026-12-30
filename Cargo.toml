@@ -1,6 +1,6 @@
 [package]
 name = "chip_spec"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Fast, light hardware spec, sensor and health viewer for Mac and Windows"
@@ -16,11 +16,14 @@ serde_json = "1"
 semver = "1"
 minisign-verify = "0.3"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
+cpal = "0.18.2"
 
 [target.'cfg(windows)'.dependencies]
 wmi = "0.18"
 nvml-wrapper = "0.13"
 self-replace = "1.5"
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader",
+    "Win32_System_Registry", "Win32_System_TpmBaseServices", "Win32_NetworkManagement_WiFi", "Win32_Foundation", "Win32_Media_Audio"] }
 
 [profile.release]
 opt-level = "z"
@@ -31,6 +34,9 @@ strip = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-wlan = "0.3"
 
 # macOS refuses to load stripped build-time macros on a clean build.
 [profile.release.build-override]

@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: |
           ./dist/Chip_Spec-windows-x64.exe --json > out.json
-          python -c "import json; d=json.load(open('out.json', encoding='utf-8')); titles=[s['title'] for s in d['overview']]; print(titles); assert any(t.startswith('Graphics') for t in titles) and d['sensors'] and d['hardware']"
+          python -c "import json; d=json.load(open('out.json', encoding='utf-8')); titles=[s['title'] for s in d['overview']]; print(titles); health=[s['title'] for s in d['health']]; print(health); assert any(t.startswith('Graphics') for t in titles) and d['sensors'] and d['hardware'] and 'Security' in health"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ matrix.arch }}

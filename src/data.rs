@@ -49,6 +49,10 @@ pub struct Facts {
     pub unified_memory: bool,
     pub battery_capacity_pct: Option<u32>,
     pub failing_drives: Vec<String>,
+    /// Protections that were read and are switched off.
+    pub security_off: Vec<String>,
+    /// Plugged in, yet the battery is still emptying.
+    pub draining_on_power: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -132,6 +136,16 @@ pub fn verdicts(f: &Facts) -> Vec<(Level, String)> {
             format!("Drive {d} reports a health problem. Back up your files now."),
         ));
     }
+    for name in &f.security_off {
+        out.push((Level::Warn, format!("{name} is switched off.")));
+    }
+    if f.draining_on_power {
+        out.push((
+            Level::Warn,
+            "The battery is draining while plugged in: the charger may be too weak, or a battery charge limit is on."
+                .into(),
+        ));
+    }
     if f.uptime_secs > 14 * 86400 {
         out.push((
             Level::Warn,
@@ -139,6 +153,45 @@ pub fn verdicts(f: &Facts) -> Vec<(Level, String)> {
         ));
     }
     out
+}
+
+/// A charger is too weak when power is connected but current still leaves the battery.
+/// Holding at 80% or trickling a few mA is normal.
+#[cfg(any(target_os = "macos", test))]
+pub fn draining(plugged_in: bool, milliamps: i64) -> bool {
+    plugged_in && milliamps < -100
+}
+
+pub fn wifi_generation(phy: &str) -> &'static str {
+    match phy.rsplit('.').next().unwrap_or_default() {
+        "11be" => "Wi-Fi 7",
+        "11ax" => "Wi-Fi 6",
+        "11ac" => "Wi-Fi 5",
+        "11n" => "Wi-Fi 4",
+        "11a" | "11b" | "11g" => "Older than Wi-Fi 4",
+        _ => "",
+    }
+}
+
+/// Memory slots as the firmware describes them; soldered machines often report this loosely.
+#[cfg(any(windows, test))]
+pub fn memory_upgrade(slots: u64, fitted: u64, installed: u64, maximum: u64) -> Section {
+    let mut s = Section::new("Upgrade advice (as reported by firmware)");
+    if slots > 0 {
+        let free = slots.saturating_sub(fitted);
+        s.row("Memory slots", format!("{slots} total, {free} free"));
+    }
+    if maximum > 0 {
+        s.row("Most memory supported", bytes(maximum));
+        if maximum > installed && installed > 0 {
+            s.row("Room to add", bytes(maximum - installed));
+        }
+    }
+    s.row(
+        "Check first",
+        "Some laptops solder memory on. Confirm in the maker's manual before buying.",
+    );
+    s
 }
 
 /// Rough guide to which local AI language models fit, at 4-bit quantisation.
@@ -314,6 +367,21 @@ mod tests {
         let c = changes(&inventory(&[a.clone()]), &inventory(&[b]));
         assert_eq!(c.len(), 2);
         assert!(changes(&inventory(&[a.clone()]), &inventory(&[a])).is_empty());
+    }
+
+    #[test]
+    fn charger_rule() {
+        assert!(draining(true, -900));
+        assert!(!draining(true, 0), "held at 80% is normal");
+        assert!(!draining(false, -900), "on battery it should drain");
+    }
+
+    #[test]
+    fn free_memory_slots() {
+        let s = memory_upgrade(4, 1, 8 << 30, 64 << 30);
+        assert_eq!(s.rows[0].1, "4 total, 3 free");
+        assert_eq!(s.rows[2].1, "56 GB");
+        assert_eq!(wifi_generation("802.11ax"), "Wi-Fi 6");
     }
 
     #[test]

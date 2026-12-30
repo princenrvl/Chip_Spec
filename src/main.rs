@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod check;
 mod collect;
 mod data;
 #[cfg(target_os = "macos")]

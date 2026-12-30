@@ -6,6 +6,16 @@
 use crate::data::{bytes, Facts, Section};
 use nvml_wrapper::{enum_wrappers::device::TemperatureSensor, Nvml};
 use std::collections::HashMap;
+use std::ffi::c_void;
+use windows_sys::core::GUID;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
+use windows_sys::Win32::NetworkManagement::WiFi::{
+    wlan_intf_opcode_channel_number, wlan_intf_opcode_current_connection, WLAN_CONNECTION_ATTRIBUTES,
+    WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_INTF_OPCODE, WLAN_OPCODE_VALUE_TYPE,
+};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+use windows_sys::Win32::System::TpmBaseServices::Tbsi_GetDeviceInfo;
 use wmi::{Variant, WMIConnection};
 
 type Row = HashMap<String, Variant>;
@@ -340,11 +350,310 @@ pub fn overview(facts: &mut Facts) -> Vec<Section> {
 }
 
 pub fn hardware() -> Vec<Section> {
-    HARDWARE.iter().flat_map(sections).collect()
+    let mut out: Vec<Section> = HARDWARE.iter().flat_map(sections).collect();
+    out.extend(wifi());
+    out
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// A DWORD under HKEY_LOCAL_MACHINE.
+fn registry(key: &str, value: &str) -> Option<u32> {
+    let (key, value) = (wide(key), wide(value));
+    let mut data = 0u32;
+    let mut size = 4u32;
+    // SAFETY: both names are NUL-terminated and `data` holds the 4 bytes `size` announces.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    (status == 0).then_some(data)
+}
+
+fn tpm_version() -> Option<&'static str> {
+    // TPM_DEVICE_INFO: structure version, TPM version, interface type, revision.
+    let mut info = [1u32, 0, 0, 0];
+    // SAFETY: the buffer is the size passed.
+    let status = unsafe { Tbsi_GetDeviceInfo(16, info.as_mut_ptr().cast()) };
+    match (status, info[1]) {
+        (0, 1) => Some("1.2"),
+        (0, 2) => Some("2.0"),
+        _ => None,
+    }
+}
+
+/// The Explorer property is readable without administrator rights, unlike the BitLocker WMI class.
+fn bitlocker() -> Option<bool> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let root = std::env::var_os("SystemRoot")?;
+    let powershell = std::path::Path::new(&root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let out = std::process::Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg("(New-Object -ComObject Shell.Application).NameSpace('C:').Self.ExtendedProperty('System.Volume.BitLockerProtection')")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "1" | "3" | "6" => Some(true),
+        "2" | "4" | "5" => Some(false),
+        _ => None,
+    }
+}
+
+fn security(facts: &mut Facts) -> Section {
+    let mut s = Section::new("Security");
+    let mut switch = |s: &mut Section, name: &str, state: Option<bool>| {
+        if state == Some(false) {
+            facts.security_off.push(name.to_string());
+        }
+        s.row(
+            name,
+            match state {
+                Some(true) => "On",
+                Some(false) => "Off",
+                None => "Could not read",
+            },
+        );
+    };
+    switch(&mut s, "Disk encryption (BitLocker, drive C:)", bitlocker());
+    let profiles: Vec<Option<u32>> = ["DomainProfile", "StandardProfile", "PublicProfile"]
+        .iter()
+        .map(|p| {
+            let key = format!("SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\{p}");
+            registry(&key, "EnableFirewall")
+        })
+        .collect();
+    let firewall = profiles
+        .iter()
+        .all(Option::is_some)
+        .then(|| profiles.iter().all(|p| *p == Some(1)));
+    switch(&mut s, "Windows Firewall", firewall);
+    let secure_boot = registry(
+        "SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State",
+        "UEFISecureBootEnabled",
+    );
+    switch(&mut s, "Secure Boot", secure_boot.map(|v| v == 1));
+    s.row("TPM", tpm_version().unwrap_or("Not found or could not read"));
+    for r in query("root\\SecurityCenter2", "SELECT displayName FROM AntiVirusProduct") {
+        s.row("Antivirus", text(r.get("displayName")));
+    }
+    s
+}
+
+fn charger(facts: &mut Facts) -> Option<Section> {
+    let rows = query("root\\wmi", "SELECT PowerOnline, Discharging FROM BatteryStatus");
+    let flag = |name: &str| rows.iter().any(|r| matches!(r.get(name), Some(Variant::Bool(true))));
+    if rows.is_empty() {
+        return None;
+    }
+    let (plugged_in, discharging) = (flag("PowerOnline"), flag("Discharging"));
+    facts.draining_on_power = plugged_in && discharging;
+    let mut s = Section::new("Charger");
+    s.row("Plugged in", if plugged_in { "Yes" } else { "No" });
+    let verdict = match (plugged_in, discharging) {
+        (true, true) => "Battery draining: weak charger, or a charge limit",
+        (true, false) => "Keeping up",
+        _ => "Running on battery",
+    };
+    s.row("Right now", verdict);
+    Some(s)
+}
+
+fn upgrade_advice() -> Section {
+    let arrays = query(
+        "",
+        "SELECT MemoryDevices, MaxCapacity, MaxCapacityEx FROM Win32_PhysicalMemoryArray WHERE Use = 3",
+    );
+    let slots = arrays.iter().filter_map(|r| number(r.get("MemoryDevices"))).sum();
+    // Both fields are in kilobytes; the older one cannot hold large values.
+    let maximum: u64 = arrays
+        .iter()
+        .filter_map(|r| {
+            number(r.get("MaxCapacityEx"))
+                .filter(|n| *n > 0)
+                .or_else(|| number(r.get("MaxCapacity")))
+        })
+        .sum();
+    let modules = query("", "SELECT Capacity FROM Win32_PhysicalMemory");
+    let installed = modules.iter().filter_map(|r| number(r.get("Capacity"))).sum();
+    crate::data::memory_upgrade(slots, modules.len() as u64, installed, maximum * 1024)
+}
+
+/// `wlanapi.dll` is missing where Wi-Fi support is not installed (Windows Server), so it is loaded only when
+/// present: a normal import would stop the whole app from starting there.
+struct Wlan {
+    open: unsafe extern "system" fn(u32, *const c_void, *mut u32, *mut HANDLE) -> u32,
+    interfaces: unsafe extern "system" fn(HANDLE, *const c_void, *mut *mut WLAN_INTERFACE_INFO_LIST) -> u32,
+    query: unsafe extern "system" fn(
+        HANDLE,
+        *const GUID,
+        WLAN_INTF_OPCODE,
+        *const c_void,
+        *mut u32,
+        *mut *mut c_void,
+        *mut WLAN_OPCODE_VALUE_TYPE,
+    ) -> u32,
+    free: unsafe extern "system" fn(*const c_void),
+    close: unsafe extern "system" fn(HANDLE, *const c_void) -> u32,
+}
+
+impl Wlan {
+    // Each target type is the struct field it fills.
+    #[allow(clippy::missing_transmute_annotations)]
+    fn load() -> Option<Self> {
+        let name = wide("wlanapi.dll");
+        // SAFETY: a system library from System32; each pointer is used with its documented signature.
+        unsafe {
+            let dll = LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if dll.is_null() {
+                return None;
+            }
+            macro_rules! symbol {
+                ($name:literal) => {
+                    std::mem::transmute(GetProcAddress(dll, $name.as_ptr().cast())?)
+                };
+            }
+            Some(Wlan {
+                open: symbol!(c"WlanOpenHandle"),
+                interfaces: symbol!(c"WlanEnumInterfaces"),
+                query: symbol!(c"WlanQueryInterface"),
+                free: symbol!(c"WlanFreeMemory"),
+                close: symbol!(c"WlanCloseHandle"),
+            })
+        }
+    }
+}
+
+/// Drives are listed with how they are attached, which decides whether they can be swapped.
+fn drive_rows(s: &mut Section) {
+    let disks = query(
+        "root\\Microsoft\\Windows\\Storage",
+        "SELECT FriendlyName, BusType FROM MSFT_PhysicalDisk",
+    );
+    for disk in disks {
+        let advice = match number(disk.get("BusType")) {
+            Some(7) => "External (USB)",
+            Some(11) => "SATA: usually replaceable",
+            Some(17) => "NVMe: replaceable unless soldered",
+            Some(12 | 13) => "Built-in flash: usually not replaceable",
+            _ => "Check the maker's manual",
+        };
+        s.row(text(disk.get("FriendlyName")), advice);
+    }
+}
+
+/// The connected network, from the Windows WLAN service.
+fn wifi() -> Vec<Section> {
+    let mut out = Vec::new();
+    let Some(wlan) = Wlan::load() else { return out };
+    let (mut version, mut handle) = (0, std::ptr::null_mut());
+    // SAFETY: the out-pointers are valid; the handle is closed below.
+    if unsafe { (wlan.open)(2, std::ptr::null(), &mut version, &mut handle) } != 0 {
+        return out;
+    }
+    let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+    // SAFETY: on success `list` points to `dwNumberOfItems` entries until WlanFreeMemory.
+    unsafe {
+        if (wlan.interfaces)(handle, std::ptr::null(), &mut list) == 0 {
+            let first = std::ptr::addr_of!((*list).InterfaceInfo) as *const WLAN_INTERFACE_INFO;
+            for i in 0..(*list).dwNumberOfItems as usize {
+                let guid = &(*first.add(i)).InterfaceGuid;
+                out.extend(connection(&wlan, handle, guid));
+            }
+            (wlan.free)(list.cast());
+        }
+        (wlan.close)(handle, std::ptr::null());
+    }
+    out
+}
+
+/// # Safety
+/// `handle` must be an open WLAN client handle and `guid` one of its interfaces.
+unsafe fn connection(wlan: &Wlan, handle: HANDLE, guid: *const GUID) -> Option<Section> {
+    let (mut size, mut data) = (0u32, std::ptr::null_mut::<c_void>());
+    let mut s = Section::new("Wi-Fi connection");
+    let status = (wlan.query)(
+        handle,
+        guid,
+        wlan_intf_opcode_current_connection,
+        std::ptr::null(),
+        &mut size,
+        &mut data,
+        std::ptr::null_mut(),
+    );
+    if status == ERROR_ACCESS_DENIED {
+        s.row(
+            "Status",
+            "Windows blocks this until Location access is switched on in Settings.",
+        );
+        return Some(s);
+    }
+    if status != 0 || (size as usize) < std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
+        return None;
+    }
+    let attributes = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
+    let link = &attributes.wlanAssociationAttributes;
+    let phy = match link.dot11PhyType {
+        4 => "802.11a",
+        5 => "802.11b",
+        6 => "802.11g",
+        7 => "802.11n",
+        8 => "802.11ac",
+        10 => "802.11ax",
+        11 => "802.11be",
+        _ => "",
+    };
+    s.row("Generation", crate::data::wifi_generation(phy));
+    s.row("Standard", phy);
+    let ssid = &link.dot11Ssid;
+    let length = (ssid.uSSIDLength as usize).min(ssid.ucSSID.len());
+    s.row("Network name (SSID)", String::from_utf8_lossy(&ssid.ucSSID[..length]));
+    s.row("Signal quality", format!("{}%", link.wlanSignalQuality));
+    s.row("Receive speed", format!("{} Mbit/s", link.ulRxRate / 1000));
+    s.row("Send speed", format!("{} Mbit/s", link.ulTxRate / 1000));
+    s.row(
+        "Encrypted",
+        if attributes.wlanSecurityAttributes.bSecurityEnabled != 0 {
+            "Yes"
+        } else {
+            "No"
+        },
+    );
+    (wlan.free)(data);
+
+    let (mut size, mut data) = (0u32, std::ptr::null_mut::<c_void>());
+    let status = (wlan.query)(
+        handle,
+        guid,
+        wlan_intf_opcode_channel_number,
+        std::ptr::null(),
+        &mut size,
+        &mut data,
+        std::ptr::null_mut(),
+    );
+    if status == 0 {
+        s.row("Channel", (*(data as *const u32)).to_string());
+        (wlan.free)(data);
+    }
+    Some(s)
 }
 
 pub fn health(facts: &mut Facts) -> Vec<Section> {
-    let mut out = Vec::new();
+    let mut out = vec![security(facts)];
+    out.extend(charger(facts));
+    let mut advice = upgrade_advice();
+    drive_rows(&mut advice);
+    out.push(advice);
 
     let first = |class: &str, field: &str| {
         number(

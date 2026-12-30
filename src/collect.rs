@@ -272,16 +272,31 @@ pub fn demo() -> (Vec<Section>, Vec<Section>, Vec<Section>, Facts) {
     let hardware = vec![
         make("Storage", &[("Model", "Demo SSD"), ("Capacity", "512 GB")]),
         make("Camera", &[("Name", "Demo Camera")]),
+        make(
+            "Wi-Fi connection",
+            &[("Generation", "Wi-Fi 6"), ("Link speed", "866 Mbit/s")],
+        ),
         make("Audio", &[("Name", "Demo Speakers")]),
     ];
-    let health = vec![make(
-        "Battery health",
-        &[
-            ("Maximum capacity", "91%"),
-            ("Charge cycles", "120"),
-            ("Condition", "Good"),
-        ],
-    )];
+    let health = vec![
+        make("Security", &[("Disk encryption", "On"), ("Firewall", "On")]),
+        make(
+            "Charger",
+            &[
+                ("Plugged in", "Yes"),
+                ("Charger power", "65 W"),
+                ("Right now", "Keeping up"),
+            ],
+        ),
+        make(
+            "Battery health",
+            &[
+                ("Maximum capacity", "91%"),
+                ("Charge cycles", "120"),
+                ("Condition", "Good"),
+            ],
+        ),
+    ];
     let facts = Facts {
         ram: 16 << 30,
         ram_used: 9 << 30,

@@ -1,5 +1,6 @@
 //! The window. Collection runs on background threads so the window opens at once.
 
+use crate::check::Check;
 use crate::collect::{self, Reading};
 use crate::data::{self, Facts, Level, Section};
 use crate::update::{self, Release};
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-const ACCENT: Color32 = Color32::from_rgb(0x12, 0xa5, 0x94);
+pub const ACCENT: Color32 = Color32::from_rgb(0x12, 0xa5, 0x94);
 const HISTORY: usize = 120;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -21,6 +22,7 @@ enum Tab {
     Hardware,
     Sensors,
     Health,
+    Test,
     About,
 }
 
@@ -62,6 +64,7 @@ struct App {
     search: String,
     status: String,
     changes: Option<Vec<String>>,
+    check: Check,
 }
 
 pub fn run(demo: bool, start_on_sensors: bool) -> eframe::Result {
@@ -175,6 +178,7 @@ impl App {
             search: String::new(),
             status: String::new(),
             changes: None,
+            check: Check::default(),
         };
         app.collect(&cc.egui_ctx);
         if !demo {
@@ -264,6 +268,7 @@ impl App {
             .flatten()
             .flatten()
             .cloned()
+            .chain(self.check.section())
             .collect()
     }
 
@@ -278,6 +283,7 @@ impl App {
                 (Tab::Hardware, "Hardware"),
                 (Tab::Sensors, "Sensors"),
                 (Tab::Health, "Health"),
+                (Tab::Test, "Test"),
                 (Tab::About, "About"),
             ] {
                 if ui
@@ -294,6 +300,10 @@ impl App {
                         self.show_update = true;
                     }
                 }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Refresh").clicked() {
                     self.collect(ui.ctx());
                 }
@@ -573,7 +583,16 @@ impl eframe::App for App {
         self.receive();
     }
 
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        self.check.capture(input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        if self.tab != Tab::Test {
+            self.check.stop();
+        } else if self.check.screen_test(ui) {
+            return;
+        }
         let watching = self.tab == Tab::Sensors;
         if self.watch_sensors.swap(watching, Ordering::Relaxed) != watching && watching {
             self.wake_sensors(ui.ctx());
@@ -617,6 +636,7 @@ impl eframe::App for App {
                     },
                     Tab::Sensors => self.sensors_tab(ui),
                     Tab::Health => self.health_tab(ui),
+                    Tab::Test => self.check.ui(ui),
                     Tab::About => self.about_tab(ui),
                 });
         });
